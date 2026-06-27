@@ -1,0 +1,163 @@
+services:
+
+  spark-master:
+    image: apache/spark:3.5.6
+    container_name: spark-master
+    hostname: spark-master
+    command: >
+      /opt/spark/bin/spark-class org.apache.spark.deploy.master.Master
+      --host spark-master --port 7077 --webui-port 8080
+    ports:
+      - "8080:8080"
+      - "7077:7077"
+    volumes:
+      - ./data:/opt/spark-data
+      - ./notebooks:/opt/spark-apps
+    mem_limit: 1500m
+    networks:
+      - spark-net
+
+  spark-worker:
+    image: apache/spark:3.5.6
+    container_name: spark-worker
+    hostname: spark-worker
+    depends_on:
+      - spark-master
+    command: >
+      /opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker
+      spark://spark-master:7077 --webui-port 8081
+      --cores 2 --memory 2g
+    ports:
+      - "8081:8081"
+    volumes:
+      - ./data:/opt/spark-data
+      - ./notebooks:/opt/spark-apps
+    mem_limit: 2500m
+    networks:
+      - spark-net
+
+  jupyter:
+    build: .
+    container_name: spark-jupyter
+    depends_on:
+      - spark-master
+      - minio
+      - nessie
+    ports:
+      - "8888:8888"
+      - "4040:4040"
+    volumes:
+      - ./notebooks:/opt/spark-apps
+      - ./data:/opt/spark-data
+    mem_limit: 2000m
+    networks:
+      - spark-net
+
+  minio:
+    image: minio/minio:latest
+    container_name: minio
+    hostname: minio
+    command: server /data --console-address ":9001"
+    environment:
+      - MINIO_ROOT_USER=minioadmin
+      - MINIO_ROOT_PASSWORD=minioadmin
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio-data:/data
+    mem_limit: 512m
+    networks:
+      - spark-net
+
+  cassandra:
+    image: cassandra:4.1
+    container_name: cassandra
+    hostname: cassandra
+    environment:
+      - CASSANDRA_CLUSTER_NAME=local-cluster
+      - CASSANDRA_DC=dc1
+      - CASSANDRA_RACK=rack1
+      - HEAP_NEWSIZE=256M
+      - MAX_HEAP_SIZE=1300M
+    ports:
+      - "9042:9042"
+    volumes:
+      - cassandra-data:/var/lib/cassandra
+    mem_limit: 2000m
+    networks:
+      - spark-net
+    healthcheck:
+      test: ["CMD", "cqlsh", "-e", "describe keyspaces"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  mongodb:
+    image: mongo:7.0
+    container_name: mongodb
+    hostname: mongodb
+    environment:
+      - MONGO_INITDB_ROOT_USERNAME=admin
+      - MONGO_INITDB_ROOT_PASSWORD=admin
+      - MONGO_INITDB_DATABASE=covid
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongodb-data:/data/db
+    mem_limit: 512m
+    networks:
+      - spark-net
+
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.5.0
+    container_name: zookeeper
+    hostname: zookeeper
+    environment:
+      - ZOOKEEPER_CLIENT_PORT=2181
+      - ZOOKEEPER_TICK_TIME=2000
+    ports:
+      - "2181:2181"
+    mem_limit: 512m
+    networks:
+      - spark-net
+
+  kafka:
+    image: confluentinc/cp-kafka:7.5.0
+    container_name: kafka
+    hostname: kafka
+    depends_on:
+      - zookeeper
+    environment:
+      - KAFKA_BROKER_ID=1
+      - KAFKA_ZOOKEEPER_CONNECT=zookeeper:2181
+      - KAFKA_ADVERTISED_LISTENERS=PLAINTEXT://kafka:9092
+      - KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1
+      - KAFKA_AUTO_CREATE_TOPICS_ENABLE=true
+    ports:
+      - "9092:9092"
+    mem_limit: 1000m
+    networks:
+      - spark-net
+
+  nessie:
+    image: projectnessie/nessie:0.76.0
+    container_name: nessie
+    hostname: nessie
+    ports:
+      - "19120:19120"   # API REST Nessie + interface web
+    environment:
+      - QUARKUS_PROFILE=prod
+      - NESSIE_VERSION_STORE_TYPE=IN_MEMORY   # stockage en mémoire (simple pour apprentissage)
+    mem_limit: 512m
+    networks:
+      - spark-net
+
+networks:
+  spark-net:
+    driver: bridge
+
+volumes:
+  minio-data:
+  cassandra-data:
+  mongodb-data:
