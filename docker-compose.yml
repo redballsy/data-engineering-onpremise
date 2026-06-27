@@ -145,10 +145,13 @@ services:
     container_name: nessie
     hostname: nessie
     ports:
-      - "19120:19120"   # API REST Nessie + interface web
+      - "19120:19120"
     environment:
       - QUARKUS_PROFILE=prod
-      - NESSIE_VERSION_STORE_TYPE=IN_MEMORY   # stockage en mémoire (simple pour apprentissage)
+      - NESSIE_VERSION_STORE_TYPE=ROCKSDB
+      - NESSIE_VERSION_STORE_PERSIST_ROCKS_DB_DATABASE_PATH=/nessie/data
+    volumes:
+      - nessie-data:/nessie/data
     mem_limit: 512m
     networks:
       - spark-net
@@ -161,3 +164,4 @@ volumes:
   minio-data:
   cassandra-data:
   mongodb-data:
+  nessie-data:
