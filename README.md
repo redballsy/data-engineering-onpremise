@@ -1,65 +1,121 @@
-# Cluster Spark local avec Docker
+# Data Engineering On-Premise Stack
+
+Pipeline de données distribué complet, simulé en local avec Docker.
+Construit comme terrain d'entraînement avant une intégration en environnement on-premise réel.
 
 ## Architecture
 
-- **spark-master** : coordonne le cluster (UI sur http://localhost:8080)
-- **spark-worker** : exécute les tâches (1 worker, 2 cores, 3 GB RAM, UI sur http://localhost:8081)
-- **jupyter** : notebook avec PySpark préinstallé (http://localhost:8888)
+```
+Dataset COVID (source externe)
+        ↓
+┌─────────────────────────────────────────────────────────┐
+│                    Apache Spark 3.5.6                   │
+│              (traitement distribué, PySpark)            │
+└──────────┬──────────────────────────────────────────────┘
+           │
+    ┌──────┴───────────────────────────────────┐
+    │              │              │             │
+    ▼              ▼              ▼             ▼
+  MinIO        Cassandra       MongoDB        Iceberg
+(stockage     (requêtes       (documents     (tables
+ objet S3)     rapides)        JSON)          versionnées)
+    │                                          │
+    └──────────────────────────────────────────┘
+                       │
+                    Nessie
+              (catalogue Git-like)
+                       │
+                    Kafka
+           (streaming temps réel)
+```
 
-Budget RAM total : ~7.5 GB sur tes 12 GB disponibles (laisse de la marge pour le système).
+## Stack technique
+
+| Composant | Version | Rôle |
+|---|---|---|
+| Apache Spark | 3.5.6 | Moteur de traitement distribué |
+| MinIO | latest | Stockage objet compatible S3 |
+| Apache Cassandra | 4.1 | Base NoSQL wide-column |
+| MongoDB | 7.0 | Base documentaire JSON |
+| Apache Kafka | 7.5.0 | Bus de messages streaming |
+| Apache Iceberg | 1.5.0 | Format de table transactionnel |
+| Project Nessie | 0.76.0 | Catalogue de données Git-like |
+| ZooKeeper | 7.5.0 | Coordination du cluster Kafka |
+| Docker | - | Conteneurisation et orchestration locale |
+
+## Pipelines construits
+
+### 1. Pipeline Batch (Phase 3)
+- Ingestion du dataset COVID-19 (JHU CSSE) depuis une URL publique
+- Transformation wide → long avec PySpark (dépivotage de 1000+ colonnes de dates)
+- Partitionnement physique par pays (pays=France/, pays=Maroc/...)
+- Écriture en Parquet dans MinIO avec partition pruning
+
+### 2. Pipeline Multi-sink (Phase 3+)
+- Lecture depuis MinIO
+- Écriture dans Cassandra (requêtes rapides par pays/date)
+- Écriture dans MongoDB (documents enrichis)
+
+### 3. Pipeline Streaming (Phase 4)
+- Producteur Kafka simulant des rapports d'infection en temps réel
+- Spark Structured Streaming avec agrégation par fenêtre de 10 secondes
+- Écriture des agrégats dans MongoDB
+- Dashboard temps réel en Python
+
+### 4. Lakehouse Iceberg + Nessie (Phase 4+)
+- Création de tables Iceberg gérées par Nessie
+- Versioning Git-like des données (commit, branche, historique)
+- Time travel : requêter les données à une date passée
+- Stockage physique dans MinIO
 
 ## Lancer le cluster
 
 ```bash
-cd spark-local
+# Cloner le dépôt
+git clone https://github.com/redballsy/data-engineering-onpremise
+cd data-engineering-onpremise
+
+# Lancer tous les services
 docker-compose up -d
+
+# Lancer uniquement les services essentiels (recommandé sur 12 GB RAM)
+docker-compose up -d spark-master spark-worker jupyter minio nessie
 ```
 
-Attends ~30 secondes que tout démarre, puis vérifie :
+## Accès aux interfaces
 
-```bash
-docker-compose ps
-docker stats --no-stream
+| Interface | URL |
+|---|---|
+| Jupyter Lab | http://localhost:8888 (token: spark123) |
+| Spark Master UI | http://localhost:8080 |
+| MinIO Console | http://localhost:9001 (minioadmin/minioadmin) |
+| Nessie UI | http://localhost:19120 |
+
+## Structure du projet
+
+```
+spark-local/
+├── docker-compose.yml      # Définition de tous les services
+├── Dockerfile              # Image Jupyter personnalisée
+├── README.md               # Ce fichier
+└── notebooks/
+    ├── test_cluster.py                      # Test de connexion Spark
+    ├── projet_semaine3_partitionnement.py   # Pipeline batch COVID
+    └── ...                                  # Autres notebooks par phase
 ```
 
-## Vérifier que ça fonctionne
+## Concepts maîtrisés
 
-1. Ouvre http://localhost:8080 → tu dois voir le master avec 1 worker connecté ("Workers: 1, Alive")
-2. Ouvre http://localhost:8888 → copie le token affiché dans les logs (`docker logs spark-jupyter`)
-3. Dans Jupyter, ouvre un notebook et copie-colle le contenu de `notebooks/test_cluster.py`
-4. Exécute. Si tu vois le tableau avec Abidjan/Bouaké/Yamoussoukro, ton cluster fonctionne.
+- Traitement distribué : CAP theorem, partitionnement, réplication
+- Batch processing : pipeline Spark, transformations wide→long, partitionBy
+- Streaming : Kafka producers/consumers, Spark Structured Streaming, micro-batch
+- Stockage objet : protocole S3A, buckets, partition pruning
+- NoSQL : Cassandra (wide-column, CQL), MongoDB (documents, MQL)
+- Lakehouse : Apache Iceberg, Nessie, time travel, versioning des données
+- Docker : conteneurisation, réseaux bridge, volumes persistants, gestion RAM
 
-## Pendant l'exécution d'un job
+## Environnement de développement
 
-Ouvre http://localhost:4040 pour voir le détail du job en cours (stages, tasks, temps d'exécution).
-C'est l'interface que tu utiliseras le plus souvent pour debugger les performances.
-
-## Arrêter le cluster
-
-```bash
-docker-compose down
-```
-
-Pour tout supprimer y compris les volumes :
-
-```bash
-docker-compose down -v
-```
-
-## Dépannage RAM (12 GB)
-
-Si Docker rame ou que les conteneurs crashent (`OOMKilled` dans `docker logs`) :
-
-- Vérifie l'allocation RAM de Docker Desktop (Settings > Resources) — donne-lui au moins 8 GB
-- Réduis `SPARK_WORKER_MEMORY` à `2G` dans le docker-compose.yml
-- Lance seulement master + worker sans Jupyter si tu codes en local avec `spark-submit`
-
-## Ports résumé
-
-| Port | Service |
-|------|---------|
-| 8080 | Spark master UI |
-| 8081 | Spark worker UI |
-| 7077 | communication interne master/worker |
-| 8888 | Jupyter Lab |
-| 4040 | UI du job Spark en cours d'exécution |
+- OS : Windows 11 + Docker Desktop (WSL2)
+- RAM : 12 GB
+- Simulation on-premise : cluster Spark standalone (master + 1 worker)
